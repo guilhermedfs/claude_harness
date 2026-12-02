@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# qwen: run the local Qwen3.6-35B-A3B server that local-vibes delegates to.
+#
+#   qwen start     start the server in the background (waits until it's ready)
+#   qwen stop      stop it and free the memory
+#   qwen status    is it running?
+#   qwen logs      follow the server log
+#   qwen restart   stop, then start
+set -euo pipefail
+
+MODEL_PATH="inductiveML/Qwen3.6-35B-A3B-evolved-mxbit"
+MODEL_NAME="qwen3.6-35b-a3b"
+VENV="$HOME/.venvs/mlx"
+URL="http://127.0.0.1:8000/v1/models"
+
+STATE="$HOME/.local/state/qwen"
+PID_FILE="$STATE/server.pid"
+LOG="$STATE/server.log"
+mkdir -p "$STATE"
+
+up() { curl -sf "$URL" >/dev/null 2>&1; }
+
+start() {
+  if up; then echo "Qwen server already running."; return; fi
+  echo "Starting the Qwen server (log: $LOG)"
+  # shellcheck disable=SC1091
+  source "$VENV/bin/activate"
+  nohup mlx-openai-server launch \
+    --model-type lm \
+    --model-path "$MODEL_PATH" \
+    --served-model-name "$MODEL_NAME" \
+    --tool-call-parser qwen3_coder \
+    --reasoning-parser qwen3_moe \
+    >"$LOG" 2>&1 &
+  echo $! >"$PID_FILE"
+  echo -n "Loading the model (first run downloads ~12.6 GB)"
+  for _ in $(seq 1 900); do
+    if up; then echo " ready on http://127.0.0.1:8000/v1"; return; fi
+    if ! kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+      echo; echo "The server exited. Last log lines:"; tail -n 20 "$LOG"; exit 1
+    fi
+    echo -n "."; sleep 2
+  done
+  echo; echo "Timed out. See $LOG"; exit 1
+}
+
+stop() {
+  if [[ -f "$PID_FILE" ]] && kill "$(cat "$PID_FILE")" 2>/dev/null; then
+    echo "Stopped the Qwen server."
+  elif up; then
+    echo "A server is answering on port 8000 but wasn't started by this script."
+    echo "Stop it in the terminal where it runs, or: lsof -nP -iTCP:8000 -sTCP:LISTEN"
+  else
+    echo "Qwen server isn't running."
+  fi
+  rm -f "$PID_FILE"
+}
+
+case "${1:-status}" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; sleep 2; start ;;
+  status)
+    if up; then echo "Running. Models:"; curl -s "$URL"; echo; else echo "Not running. Start it with: qwen start"; fi ;;
+  logs) tail -f "$LOG" ;;
+  -h|--help|help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) echo "Unknown command: $1"; sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac
